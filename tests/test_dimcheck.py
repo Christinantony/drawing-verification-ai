@@ -76,7 +76,7 @@ def test_find_dimension_unknown_zone_is_reported_not_raised(tmp_path):
     layout = _layout(tmp_path)
     grid = detect_grid(layout.tokens, layout.page_width, layout.page_height)
 
-    match = find_dimension(layout.tokens, grid, "Z9", "1.0")
+    match = find_dimension(layout.tokens, grid, "Z9", "1.0", anywhere=False)
     assert match.matched_token is None
     assert match.confidence == "low"
     assert "Z9" in match.notes[0]

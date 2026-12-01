@@ -6,12 +6,16 @@ checklist DOCX.
 Usage:
     python check_tolerances.py DRAWING.pdf CHECKLIST.docx -o OUTPUT.docx
 
+Only the rows the checklist already has are read; a row is never added.
+
 Options:
     --page N            Drawing PDF page to read (0-indexed, default 0)
     --zone-col N        Checklist table column index holding the zone code (default 1)
     --dim-col N         Checklist table column index holding the nominal dimension (default 2)
     --tol-col N         Checklist table column index to write the tolerance into (default 3)
-    --overwrite         Overwrite tolerance cells that already have a value (default: skip them)
+    --overwrite         Replace a tolerance that differs from the drawing (default: only report it)
+    --mark              Shade the cells that were written: yellow = filled from the drawing,
+                        orange = filled, confirm; blue = replaced (old value in a Word comment)
     --force-ocr         Force OCR even if the PDF appears to have a text layer
     --ocr-dpi N         Rasterization DPI used for OCR fallback (default 300)
     --report report.csv Also write the per-row report to a CSV file
@@ -33,6 +37,7 @@ def main():
     ap.add_argument("--dim-col", type=int, default=2)
     ap.add_argument("--tol-col", type=int, default=3)
     ap.add_argument("--overwrite", action="store_true")
+    ap.add_argument("--mark", action="store_true")
     ap.add_argument("--force-ocr", action="store_true")
     ap.add_argument("--ocr-dpi", type=int, default=300)
     ap.add_argument("--report", default=None, help="Optional CSV path for the per-row review report")
@@ -53,6 +58,7 @@ def main():
         overwrite_existing=args.overwrite,
         force_ocr=args.force_ocr,
         ocr_dpi=args.ocr_dpi,
+        mark_filled=args.mark,
     )
 
     print_report(reports)

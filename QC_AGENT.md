@@ -51,7 +51,7 @@ the agent's behaviour. You don't need to change any code.
 |---|---|---|
 | **A** | A1 BOM row complete (item, name, qty; no gaps/duplicates) · A2 balloons match BOM · A3 BOM name vs child title · A4 view label vs drawing · A5 title block complete (exemptions by drawing type) · A6 number and revision vs file name | must / look |
 | **B** | B1 known misspellings · B2 unknown words (model decides) · B3 same term spelt two ways in the set · B4 standard callouts written two ways · B5 unsure OCR words | must / look |
-| **C** | C1 every drawing reference exists and is written in the set's style · C2 NEXT ASSY. vs parent BOM · C3 item numbers in notes exist · C4 note fits its item (model) · C5 SEE NOTE / TABLE / DETAIL target exists · C6 USE FILE names this drawing · C7 jig, mould and template numbers listed · C8 checklist vs drawing (fills empty tolerance cells in a copy) | must / look |
+| **C** | C1 every drawing reference exists and is written in the set's style · C2 NEXT ASSY. vs parent BOM · C3 item numbers in notes exist · C4 note fits its item (model) · C5 SEE NOTE / TABLE / DETAIL target exists · C6 USE FILE names this drawing · C7 jig, mould and template numbers listed · C8 dimension checklist vs drawing (fills empty tolerance cells and replaces wrong ones in a copy, see below) | must / look |
 | **D** | D1 note numbering · D2 note values vs title block · D3 same note worded differently · D4 note complete and clear (model) · D5 legend vs symbol · D6 value written without ± (checked on the image) | must / look |
 | **E** | E1 general tolerances within a product · E2 dates (DD/MM/YYYY): none after today, title block agrees with the current revision in the revision table, dates agree within a product | must / look |
 
@@ -99,14 +99,19 @@ python -m qc layout-test "C:\drawings\project-set\<one sheet>.pdf" --out "C:\qc-
 - `--verdicts`: your verdicts folder (or `"verdicts_dir"` in your settings
   file). See "Teaching the agent" below. `--examples FILE ...` still works
   for single files.
-- `--skip`: turns off model steps (`layout`, `tb_check`, `second_look`, `judge`, `doubt`, `decide`,
+- `--skip`: turns off model steps (`layout`, `tb_check`, `second_look`, `checklist`, `judge`, `doubt`, `decide`,
   `open_review`, `summary`) when you need a faster run.
 - `layout-test`: tries both layout approaches on one sheet: (A) the model
   draws its own boxes on the plain image, (B) the model judges the program's
   numbered boxes. You get one page with both images and the time each took.
 
 Put all drawings of the set, and their dimension checklists, in one folder.
-A checklist is matched to its drawing by the longest shared file-name ending.
+A checklist is matched to its drawing by the `DRAWING REF №` in its own page
+header; if it has none, by its file name. The file name may carry `F-DCL` or
+`DCL` or not, anywhere in it: `XY-F-DCL-PX 2B 40-03 REV. 00.doc`,
+`XY-PX 2B 40-03 REV. 00.docx` and `DCL XY-PX 2B 40-03.docx` all belong to
+drawing `XY-PX 2B 40-03 REV. 00.pdf`. A checklist for a part that has no
+drawing in the folder is reported, not matched to a similar name.
 
 Output, in `<out>\<date-time>\`:
 
@@ -118,12 +123,61 @@ Output, in `<out>\<date-time>\`:
   `rule_said` and `model_said` show both decisions side by side. Mark each row
   real / false / don't care in `your_verdict`, or use the buttons in the
   report (below).
-- `checklists\*_completed.docx`: checklist copies with empty tolerance cells
-  filled (yellow = read from the drawing, orange = please confirm). Rows are
-  never added and filled cells are never changed.
+- `checklists\*_completed.docx`: checklist copies. Yellow cell = empty
+  tolerance filled from the drawing; orange = filled, please confirm; blue =
+  your value was wrong and was replaced (the old value is in a Word comment on
+  the cell). Rows are never added or removed, and your original file is never
+  changed.
 - `<out>\latest.txt`: the path of the newest report.
 
 Exit code: 0 = no must-fix item, 1 = must-fix items, 3 = setup problem.
+
+## Dimension checklists (DCL)
+
+Only the rows your checklist already has are checked. A dimension that is on
+the drawing but not on the checklist is never added, so what you deleted
+stays deleted.
+
+| Step | What happens | Who |
+|---|---|---|
+| Find | The dimension is looked for in its zone, then just outside it, then on the whole sheet (used only if every place it is written carries the same tolerance; the report says which zone it is really in) | code |
+| Read | The tolerance printed with it (± value, stacked limits), or the general tolerance from the title block by the number of decimals | code |
+| Scans | Zone letters and numbers are read from the border one by one and the missing ones filled in from the even spacing; `75.4+0.1` is taken as ±; a zone where the dimension was not read is read again at 400 dpi in all three text directions | code |
+| Second look | The model is shown a sharp image of one dimension (framed in red, turned upright) and reads the tolerance itself. It is not told what the checklist or the code say. Asked only for: a value that differs from the drawing, a dimension found outside its zone or more than once, an assumed tolerance, anything the code could not read, and every row to be filled on a scan | model |
+| Decide | See the table below | code |
+
+| Checklist cell | Code and model | Result |
+|---|---|---|
+| wrong value | both read the same drawing value | **replaced**, blue cell, old value in a comment |
+| wrong value | the model cannot read it, or reads figures that are not in the sheet's text | not changed, reported as must fix |
+| wrong value | the model reads the checklist's own value | not changed, reported for you to check |
+| empty | the code is sure, or both agree | filled, yellow |
+| empty | only one reading (assumed tolerance, or the model alone on a scan) | filled, orange: please confirm |
+| empty | the two readings differ (scan) | left empty, both readings in the report |
+
+A value read by the model alone never replaces yours.
+
+Settings (in your settings file):
+
+```json
+"checklists": {"correct": "confirmed", "looks_max": 60}
+```
+
+- `correct`: `confirmed` (default) as in the table; `never` only reports
+  wrong values; `always` replaces them on the code's reading alone (this is
+  the only way to have them replaced with `--no-model`).
+- `looks_max`: the most rows the model looks at in one run (about 20 s each).
+- `--skip checklist` turns the model's second look off for checklists only.
+
+Also reported: a checklist written for another revision than the drawing, a
+`DRAWING REF №` that disagrees with the file name, and a row whose zone is
+wrong.
+
+One checklist by hand, without the model:
+
+```powershell
+python dimcheck\check_tolerances.py "drawing.pdf" "checklist.docx" -o "out.docx" --overwrite --mark --report "rows.csv"
+```
 
 ## Teaching the agent (the lessons library)
 
@@ -197,6 +251,10 @@ re-reading them and left two scanned-sheet items for a person. Time: about
 
 - Literal text only: views, geometry, dimensions and GD&T are not checked.
   The checklist step (C8) reads tolerances next to the listed dimensions.
+  It does not check the dimension values themselves, fit codes (H7, f7) are
+  reported and not converted to limits, and geometric tolerances are not read.
+- The model's second look on checklists has been tested with a stand-in
+  model only, not yet with Gemma on real drawings.
 - OCR'd sheets are read well but not perfectly. Their unsure items are re-read
   or handed to you, never reported as certain.
 - Balloons are checked on text-layer sheets only.

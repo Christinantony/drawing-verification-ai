@@ -52,49 +52,13 @@ def intake(folder: Path):
     return pdfs, docs, unsupported
 
 
-def run_checklists(docs, sheets, out_dir: Path, cfg):
-    """C8: every dimension checklist against its drawing; empty tolerance
-    cells filled in a copy (yellow = read from drawing, orange = confirm)."""
-    from check_coherence import match_checklist, read_checklist
-    from dimcheck.pipeline import process
-    from .checks import Finding
-    results, findings = [], []
-    by_file = {s.file: s for s in sheets}
-    for d in docs:
-        chk = read_checklist(d)
-        if chk is None:
-            continue
-        pdf = match_checklist(chk, list(by_file))
-        res = {"file": d.name, "rows": chk["rows"], "drawing": None}
-        results.append(res)
-        if not pdf:
-            findings.append(Finding("C8", "look", "fail", f"Checklist {d.name}: no drawing in this folder matches its file name."))
-            continue
-        s = by_file[pdf]
-        res["drawing"] = s.number
-        copy = out_dir / "checklists" / (Path(d.name).stem + "_completed.docx")
-        copy.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            rows = process(s.path, str(d), str(copy), mark_filled=True)
-        except Exception as e:
-            findings.append(Finding("C8", "look", "check", f"Checklist {d.name} could not be compared: {e}", s))
-            continue
-        res.update(match=sum(r.verdict == "match" for r in rows), mismatch=sum(r.verdict.startswith("MISMATCH") for r in rows),
-                   filled=sum(r.verdict == "filled" for r in rows), empty=sum(r.verdict == "not set" for r in rows),
-                   copy=str(copy.relative_to(out_dir)) if any(r.verdict == "filled" for r in rows) else None)
-        if not res["copy"] and copy.exists():
-            copy.unlink()
-        for r in rows:
-            if r.verdict.startswith("MISMATCH"):
-                findings.append(Finding("C8", cfg["severity"]["C8"], "fail",
-                                        f"Checklist {d.name}, zone {r.zone} dimension {r.dimension}: checklist says "
-                                        f"{r.existing_tolerance}, drawing says {r.resolved_tolerance} ({r.source}).", s,
-                                        r.dimension, f"zone {r.zone}"))
-            elif r.verdict == "not set":
-                findings.append(Finding("C8", "look", "check",
-                                        f"Checklist {d.name}, zone {r.zone} dimension {r.dimension}: tolerance not found "
-                                        f"on the drawing; fill by hand. {'; '.join(r.notes)}", s, r.dimension, f"zone {r.zone}"))
-    return results, findings
+def run_checklists(docs, sheets, out_dir: Path, cfg, client=None, use_model=False):
+    """C8: every dimension checklist against its drawing (see qc/dcl.py).
+    Empty tolerance cells are filled in a copy; a wrong value is replaced only
+    when the model confirms the drawing's value on the image. Rows are never
+    added."""
+    from .dcl import run
+    return run(docs, sheets, out_dir, cfg, client=client, use_model=use_model, log=log)
 
 
 # ---------------------------------------------------------------------------
@@ -219,13 +183,23 @@ def review(args) -> int:
     log("5/8 QC checks (facts)")
     step("checks")
     findings = run_all(sheets, smap, cfg) + pm_findings
-    chk_results, chk_findings = run_checklists(docs, sheets, out_dir, cfg)
-    findings += chk_findings
-    for c in chk_results:
-        log(f"    checklist {c['file']}: " + (f"{c.get('rows')} rows vs {c['drawing']} - {c.get('match', 0)} match, "
-                                             f"{c.get('mismatch', 0)} mismatch, {c.get('filled', 0)} filled, {c.get('empty', 0)} left empty"
-                                             if c.get("drawing") else "no matching drawing"))
     done("checks")
+    if docs:
+        step("checklists")
+        dcl_model = bool(steps.get("checklist") and getattr(client, "vision", False))
+        chk_results, chk_findings = run_checklists(docs, sheets, out_dir, cfg, client, dcl_model)
+        findings += chk_findings
+        for c in chk_results:
+            log(f"    checklist {c['file']}: " + (
+                f"{c.get('rows')} rows vs {c['drawing']} (by {c.get('matched_by')}) - {c.get('match', 0)} match, "
+                f"{c.get('corrected', 0)} corrected, {c.get('mismatch', 0)} mismatch not changed, "
+                f"{c.get('filled', 0)} filled ({c.get('confirm', 0)} to confirm), {c.get('empty', 0)} left empty"
+                if c.get("drawing") else "no matching drawing"))
+        if chk_results and not dcl_model and any(c.get("mismatch") for c in chk_results):
+            log("    wrong checklist values were reported, not corrected (the model with images confirms them first)")
+        done("checklists")
+    else:
+        chk_results = []
     asks = sum(f.status == "ask" for f in findings)
     if asks:
         log(f"    {asks} judgement question(s) for the model" + ("" if steps.get("judge") else " - skipped"))

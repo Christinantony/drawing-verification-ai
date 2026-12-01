@@ -272,13 +272,36 @@ It does not check geometry or views. Every item needs an engineer's decision; re
 
     # Checklists
     if checklists:
-        h.append("<h2>Checklists</h2><table><tr><th>Checklist</th><th>Drawing</th><th>Rows</th><th>Match</th>"
-                 "<th>Mismatch</th><th>Filled</th><th>Left empty</th><th>Completed copy</th></tr>")
+        h.append("<h2>Checklists</h2><p class='meta'>Only the rows a checklist already has are checked; no row is "
+                 "ever added. In the completed copy: <span style='background:#FFF2CC'>yellow</span> = filled from the "
+                 "drawing, <span style='background:#F8CBAD'>orange</span> = filled, please confirm, "
+                 "<span style='background:#BDD7EE'>blue</span> = your value was wrong and was replaced (the old value "
+                 "is in a comment on the cell).</p>"
+                 "<table><tr><th>Checklist</th><th>Drawing</th><th>Rows</th><th>Match</th><th>Corrected</th>"
+                 "<th>Mismatch, not changed</th><th>Filled</th><th>of which to confirm</th><th>Left empty</th>"
+                 "<th>Looked at by the model</th><th>Completed copy</th></tr>")
         for c in checklists:
-            h.append(f"<tr><td>{e(c['file'])}</td><td>{e(c.get('drawing') or 'no match')}</td><td>{c.get('rows', '')}</td>"
-                     f"<td>{c.get('match', '')}</td><td>{c.get('mismatch', '')}</td><td>{c.get('filled', '')}</td>"
-                     f"<td>{c.get('empty', '')}</td><td>{e(c.get('copy') or '')}</td></tr>")
+            h.append(f"<tr><td>{e(c['file'])}</td><td>{e(c.get('drawing') or 'no match')}"
+                     + (f" <span class='meta'>(by {e(c['matched_by'])})</span>" if c.get('matched_by') else "")
+                     + f"</td><td>{c.get('rows', '')}</td>"
+                     f"<td>{c.get('match', '')}</td><td>{c.get('corrected', '')}</td><td>{c.get('mismatch', '')}</td>"
+                     f"<td>{c.get('filled', '')}</td><td>{c.get('confirm', '')}</td>"
+                     f"<td>{c.get('empty', '')}</td><td>{c.get('looks', '')}</td><td>{e(c.get('copy') or '')}</td></tr>")
         h.append("</table>")
+        for c in checklists:
+            if not c.get("details"):
+                continue
+            h.append(f"<h3>{e(c['file'])}: rows changed or to check</h3><table><tr><th>Zone</th><th>Dimension</th>"
+                     "<th>Checklist had</th><th>Now</th><th>Result</th><th>How it was decided</th></tr>")
+            words = {"filled": "filled", "corrected": "corrected", "MISMATCH": "mismatch, not changed",
+                     "disputed": "readings disagree, not changed", "not set": "left empty", "kept": "kept, not verified",
+                     "match": "match"}
+            for r in c["details"]:
+                bg = f" style='background:#{r['shade']}'" if r.get("shade") else ""
+                h.append(f"<tr><td>{e(r['zone'])}</td><td>{e(r['dimension'])}</td><td>{e(r['was'] or '(empty)')}</td>"
+                         f"<td{bg}>{e(r['now'])}</td><td>{e(words.get(r['verdict'], r['verdict']))}</td>"
+                         f"<td>{e(r['note'])}</td></tr>")
+            h.append("</table>")
 
     # Cleared + coverage
     cleared = [f for f in findings if f.status == "cleared" and f.history]

@@ -18,11 +18,15 @@ DEFAULTS = {
     },
     # Model steps (all on by default; --skip or --decide rules turn them off)
     "model_steps": {"layout": True, "tb_check": True, "judge": True, "doubt": True, "decide": True, "open_review": True, "second_look": True,
-                    "summary": True},
+                    "checklist": True, "summary": True},
     "policy_file": None,       # None = qc/policy.md
     # Facts the model may re-word or re-grade but never drop: the engineer decides.
-    "never_drop": ["A1", "A5", "A6", "B1", "B3", "C1", "C2", "C3", "C5", "C6", "D2", "D6", "E2"],
+    "never_drop": ["A1", "A5", "A6", "B1", "B3", "C1", "C2", "C3", "C5", "C6", "C8", "D2", "D6", "E2"],
     "legends": {"*": "KEY CHARACTERISTICS"},
+    # Dimension checklists (DCL). correct: "confirmed" = replace a wrong tolerance only when the model
+    # reads the same value on the image as the code read from the sheet; "never" = only report;
+    # "always" = replace on the code's reading alone. looks_max: most rows the model looks at per run.
+    "checklists": {"correct": "confirmed", "looks_max": 60},
     "second_look_max": 40,     # most findings looked at again on the image per run   # what each mark on a dimension means
     "today": None,             # None = the computer's date (dates on drawings are DD/MM/YYYY)
     "examples": [],            # findings.csv files with your verdicts
