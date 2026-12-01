@@ -74,7 +74,53 @@ def _cluster_by_text(candidates: List[Token], axis: str) -> dict:
     return centers
 
 
-def detect_grid(tokens: List[Token], page_width: float, page_height: float) -> ZoneGrid:
+def fit_labels(centers: dict, extent: float, numeric: bool) -> Optional[dict]:
+    """Zone labels are evenly spaced and run in order. From the labels that
+    were read (some missing, some wrong - a scan), keep the largest set that
+    fits one even spacing and fill in the rest of the row across the sheet.
+    centers: {label text: position}; a label seen but not read is '?<n>'.
+    Returns {label: position} for the whole row, or None if fewer than two
+    labels agree."""
+    from itertools import combinations
+    read = {}
+    for text, c in centers.items():
+        t = text.strip().upper()
+        if numeric and re.fullmatch(r"[1-9]\d?", t):
+            read[int(t)] = c
+        elif not numeric and re.fullmatch(r"[A-Z]", t):
+            read[ord(t) - 64] = c
+    items = sorted(read.items())
+    best = None
+    for (i, ci), (j, cj) in combinations(items, 2):
+        step = (cj - ci) / (j - i)
+        if abs(step) < extent / 40 or abs(step) > extent / 2:
+            continue
+        ok = [(k, c) for k, c in items if abs(c - (ci + (k - i) * step)) < 0.15 * abs(step)]
+        if best is None or len(ok) > len(best[0]):
+            best = (ok, step)
+    if best is None or len(best[0]) < 2:
+        return None
+    ok, step = best
+    # least-squares line through the labels that agree
+    n = len(ok)
+    mk, mc = sum(k for k, _ in ok) / n, sum(c for _, c in ok) / n
+    den = sum((k - mk) ** 2 for k, _ in ok)
+    step = sum((k - mk) * (c - mc) for k, c in ok) / den if den else step
+    start = mc - mk * step
+    out = {}
+    for k in range(1, 27):
+        c = start + k * step
+        if 0.2 * abs(step) < c < extent - 0.2 * abs(step):
+            out[str(k) if numeric else chr(64 + k)] = c
+    return out if len(out) >= 2 else None
+
+
+def detect_grid(tokens: List[Token], page_width: float, page_height: float,
+                extra_cols: Optional[dict] = None, extra_rows: Optional[dict] = None,
+                complete: bool = False) -> ZoneGrid:
+    """extra_cols / extra_rows: labels read some other way (see
+    ocr_help.margin_labels). complete: the labels come from a scan, so keep
+    only those that fit one even spacing and fill in the missing ones."""
     warnings: List[str] = []
 
     top_margin = page_height * MARGIN_FRACTION
@@ -100,6 +146,13 @@ def detect_grid(tokens: List[Token], page_width: float, page_height: float) -> Z
 
     col_centers = _cluster_by_text(number_candidates, axis="x")
     row_centers = _cluster_by_text(letter_candidates, axis="y")
+    if complete:
+        fitted = fit_labels({**col_centers, **(extra_cols or {})}, page_width, numeric=True)
+        if fitted:
+            col_centers = fitted
+        fitted = fit_labels({**row_centers, **(extra_rows or {})}, page_height, numeric=False)
+        if fitted:
+            row_centers = fitted
 
     if len(col_centers) < 2:
         warnings.append(

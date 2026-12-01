@@ -44,6 +44,9 @@ On a real drawing + checklist pair (a SolidWorks A3 sheet, 20 dimension rows), t
 - `--page N`: PDF page (0-based).
 - `--zone-col / --dim-col / --tol-col`: checklist column indices if your template differs from `[Sl No, Zone, Dimension, Tolerance, ...]`.
 - `--overwrite`: replace checklist values that disagree with the drawing.
+- `--mark`: shade the cells that were written (yellow = filled from the drawing, orange = filled, please confirm, blue = replaced; the old value is kept in a Word comment).
+
+Only the rows the checklist already has are read; a row is never added. A dimension that is not in its zone is looked for on the whole sheet and used if every place it is written carries the same tolerance. On a scanned drawing the zone labels are read from the border one by one, `75.4+0.1` is taken as ±, and a zone where the dimension was not read is read again at 400 dpi. `python -m qc review` adds a second look by the local model before a wrong value is replaced (see `QC_AGENT.md`).
 - `--force-ocr`, `--ocr-dpi`: OCR controls.
 
 ## What still needs a human

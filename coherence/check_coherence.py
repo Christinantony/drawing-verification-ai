@@ -510,9 +510,15 @@ def read_checklist(path):
     text = "\n".join(c.text for r in table.rows for c in r.cells)
     mat = re.search(r"Material\s*:\s*(.+)", text, re.I)
     wt = re.search(r"Weight[^:\n]*:\s*(.+)", text, re.I)
+    try:
+        from dimcheck.checklist_io import header_facts
+        facts = header_facts(document)
+    except Exception:
+        facts = {}
     return {"_file": Path(path).name, "path": str(path),
             "material": mat.group(1).strip() if mat else None,
-            "weight": wt.group(1).strip() if wt else None, "rows": len(rows)}
+            "weight": wt.group(1).strip() if wt else None, "rows": len(rows),
+            "drawing_ref": facts.get("drawing_ref"), "part_no": facts.get("part_no")}
 
 
 def _common_suffix(a, b):
@@ -522,16 +528,48 @@ def _common_suffix(a, b):
     return n
 
 
+# Words that mark a file as a checklist, not part of the drawing number:
+# 'F-DCL', 'DCL', 'R-DCL', 'DIMENSION CHECK LIST', and what a copy adds.
+_DCL_MARK = re.compile(
+    r"(?<![A-Z0-9])(?:[FR][\s._-]*)?DCL(?![A-Z0-9])"
+    r"|DIMENSION(?:AL)?[\s._-]*CHECK[\s._-]*LIST|CHECK[\s._-]*LIST"
+    r"|(?<![A-Z0-9])(?:COMPLETED|CORRECTED|FILLED|COPY|FINAL|DRAFT)(?![A-Z0-9])|\(\d+\)", re.I)
+_REV_MARK = re.compile(r"(?<![A-Z0-9])REV(?:ISION)?[\s._-]*([A-Z]|\d{1,2})(?![A-Z0-9])", re.I)
+
+
+def name_key(name):
+    """(letters+digits of a drawing or checklist name without the checklist
+    words and without the revision, the revision). So these all give the same
+    key:  'XY-F-DCL-PX 2B 40-03 REV. 00', 'XY-PX 2B 40-03 REV.00',
+    'DCL XY-PX 2B 40-03', 'XY-PX_2B_40-03_REV._01 (1)'."""
+    t = _DCL_MARK.sub(" ", str(name).replace("_", " "))
+    m = _REV_MARK.search(t)
+    rev = (m.group(1).upper().lstrip("0") or "0") if m else ""
+    return alnum(_REV_MARK.sub(" ", t)), rev
+
+
 def match_checklist(chk, drawing_files):
-    """The drawing a checklist belongs to: the longest shared file-name
-    ending ('AT-F-DCL-PX_2B_40-03_REV._00' <-> 'AT-PX_2B_40-03_REV._00')."""
-    stem = alnum(Path(chk["_file"]).stem)
-    best, best_n = None, 0
-    for f in drawing_files:
-        n = _common_suffix(stem, alnum(Path(f).stem))
-        if n > best_n:
-            best, best_n = f, n
-    return best if best_n >= 8 else None
+    """The drawing a checklist belongs to, from the file names. The checklist
+    words (F-DCL, DCL, ...) may be in the name or not, anywhere in it:
+      1. same name once those words are taken out (same revision first)
+      2. one name is the ending of the other (a company prefix left out)
+      3. otherwise the longest shared ending of the names without revision,
+         at least 8 letters/digits, and only if one drawing is clearly best."""
+    key, rev = name_key(Path(chk["_file"]).stem)
+    if not key:
+        return None
+    cands = [(f,) + name_key(Path(f).stem) for f in drawing_files]
+    same = [c for c in cands if c[1] == key]
+    if same:
+        return next((c[0] for c in same if c[2] == rev), same[0][0])
+    tail = [c for c in cands if c[1] and min(len(c[1]), len(key)) >= 6 and (c[1].endswith(key) or key.endswith(c[1]))]
+    if tail:
+        tail.sort(key=lambda c: (-min(len(c[1]), len(key)), c[2] != rev))
+        return tail[0][0]
+    scored = sorted(((_common_suffix(key, c[1]), c[0]) for c in cands if c[1]), reverse=True)
+    if scored and scored[0][0] >= 8 and (len(scored) == 1 or scored[0][0] > scored[1][0]):
+        return scored[0][1]
+    return None
 
 
 def _weight_numbers(s):

@@ -158,5 +158,54 @@ def write_tolerance(table: Table, row_index: int, tol_col: int, text: str,
         shade_cell(cell, shade)
 
 
+def comment_cell(document, table: Table, row_index: int, col: int, text: str,
+                 author: str = "Drawing QC agent") -> bool:
+    """A Word comment on a cell (python-docx 1.2 or newer; older versions
+    have no comments, the report then holds the old value). True if added."""
+    if not hasattr(document, "add_comment"):
+        return False
+    try:
+        runs = [r for p in table.rows[row_index].cells[col].paragraphs for r in p.runs]
+        if not runs:
+            return False
+        document.add_comment(runs=runs[0], text=text, author=author, initials="QC")
+        return True
+    except Exception:
+        return False
+
+
+def header_facts(document) -> dict:
+    """What the checklist says about itself in its page header and footer:
+    {"drawing_ref": "XY-PX 2B 40-03 REV.00", "part_no": "PX 2B 40-03"}.
+    A label ("DRAWING REF №", "PART №") is followed by its value in the next cell."""
+    cells: List[str] = []
+    for section in document.sections:
+        for part in (section.header, section.first_page_header, section.footer, section.first_page_footer):
+            try:
+                tables = part.tables
+            except Exception:
+                continue
+            for t in tables:
+                for row in t.rows:
+                    seen = []
+                    for c in row.cells:
+                        if c._tc in seen:
+                            continue
+                        seen.append(c._tc)
+                        cells.append(" ".join(c.text.split()))
+    facts = {}
+    labels = {"drawing_ref": re.compile(r"^(?:DRAWING|DRG\.?|DWG\.?)\s*(?:REF\.?)?\s*(?:№|NO\.?|NUMBER|#)?\s*:?\s*(.*)$", re.I),
+              "part_no": re.compile(r"^PART\s*(?:№|NO\.?|NUMBER|#)\s*:?\s*(.*)$", re.I)}
+    for i, text in enumerate(cells):
+        for key, rx in labels.items():
+            m = rx.match(text)
+            if not m or key in facts:
+                continue
+            value = m.group(1).strip() or next((c for c in cells[i + 1:i + 2] if c), "")
+            if value and re.search(r"\d", value):
+                facts[key] = value
+    return facts
+
+
 def save(document: docx.Document, out_path: str) -> None:
     document.save(out_path)

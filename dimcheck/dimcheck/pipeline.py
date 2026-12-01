@@ -35,10 +35,23 @@ class RowReport:
     dimension: str
     existing_tolerance: str
     resolved_tolerance: Optional[str]
-    source: str            # "explicit" | "general_table" | "assumed" | "unresolved"
+    source: str            # "explicit" | "general_table" | "assumed" | "model" | "unresolved"
     confidence: str
     notes: List[str]
-    verdict: str = ""      # "filled" | "match" | "MISMATCH" | "kept" | "not set"
+    verdict: str = ""      # "filled" | "match" | "MISMATCH" | "corrected" | "kept" | "not set"
+    # -- for a second look and for writing back --------------------------------
+    row_index: int = -1
+    where: str = ""                # "zone" | "near" | "elsewhere" | "" (not found)
+    found_zone: str = ""
+    matched_text: str = ""
+    anchor: Optional[tuple] = None  # box of the dimension text on the sheet (points)
+    spot: Optional[tuple] = None    # box of the dimension with its tolerance figures
+    zone_box: Optional[tuple] = None
+    ocr: bool = False
+    reread: bool = False           # found only when the zone was read again at high resolution
+    action: str = ""               # "correct": replace the checklist's value when writing back
+    judged: str = ""               # what the model read on the image, in words
+    shade: Optional[str] = None    # colour of the cell in the saved copy
 
 
 def parse_tolerance_text(text: str) -> Optional[Tuple[float, float]]:
@@ -111,65 +124,186 @@ def resolve_tolerance(match: MatchResult, general: GeneralToleranceTable) -> Tup
     return value, "general_table", notes
 
 
-FILL_CONFIRMED = "FFF2CC"   # light yellow
-FILL_TO_CONFIRM = "F8CBAD"  # light orange
+FILL_CONFIRMED = "FFF2CC"   # light yellow: filled, read from the drawing
+FILL_TO_CONFIRM = "F8CBAD"  # light orange: filled, an engineer must confirm
+FILL_CORRECTED = "BDD7EE"   # light blue: a wrong value replaced (the old value is in a comment)
+
+
+@dataclass
+class Examined:
+    """A checklist compared with its drawing, nothing written yet."""
+    pdf_path: str
+    layout: object
+    grid: object
+    general: GeneralToleranceTable
+    document: object
+    table: object
+    rows: list
+    reports: List[RowReport]
+    tol_col: int
+    raster: object = None
+    notes: List[str] = field(default_factory=list)
+    reread: dict = field(default_factory=dict)   # zone -> words read again at high resolution (scans)
+
+
+def _box(words, pad=0.0):
+    return (min(w.x0 for w in words) - pad, min(w.y0 for w in words) - pad,
+            max(w.x1 for w in words) + pad, max(w.y1 for w in words) + pad)
+
+
+def general_ocr(text: str, general: GeneralToleranceTable) -> GeneralToleranceTable:
+    """On a scan the "±" of the general tolerance block is often read as "+",
+    "£", "t" or "4" ("ONE DECIMAL : 40.1"). Fill the lines that were not read."""
+    def near(pattern, angle=False):
+        m = re.search(pattern, text, re.I)
+        if not m:
+            return None
+        v = re.search(r"[:;.]?\s*(?:[+±£t]|4(?=[01]\b|0?\.\d))\s*(1/2|½|\d+(?:\.\d+)?)\s*(°?)", text[m.end(): m.end() + 30])
+        if not v:
+            return None
+        val = "0.5" if v.group(1) in ("1/2", "½") else v.group(1)
+        return f"±{val}" + ("°" if angle else "")
+    return GeneralToleranceTable(
+        without_decimal=general.without_decimal or near(r"WITHOUT\s+DECIMAL"),
+        one_decimal=general.one_decimal or near(r"\bONE\s+DECIMAL"),
+        two_decimal=general.two_decimal or near(r"\bTWO\s+DECIMAL"),
+        angle=general.angle or near(r"\bANGLE\b", angle=True))
+
+
+def verdict_for(existing: str, tol: Optional[str], source: str, notes: List[str]) -> str:
+    """The row's verdict before anything is written."""
+    if not existing:
+        return "to fill" if tol else "not set"
+    same = same_tolerance(existing, tol) if tol else None
+    if tol is None:
+        notes.append("Checklist already has a value; the drawing value could not be read to verify it.")
+        return "kept"
+    if same:
+        return "match"
+    if same is None:
+        notes.append(f"Checklist value '{existing}' isn't in a form that can be compared.")
+        return "kept"
+    notes.insert(0, f"Checklist says {existing}, drawing says {tol} ({source}).")
+    return "MISMATCH"
+
+
+def examine(pdf_path: str, checklist_path: str, page_number: int = 0, zone_col: int = 1, dim_col: int = 2,
+            tol_col: int = 3, force_ocr: bool = False, ocr_dpi: int = 300) -> Examined:
+    """Compare every row of the checklist with the drawing. Only the rows the
+    checklist already has are looked at - a dimension that is on the drawing
+    but not on the checklist is never added."""
+    from . import ocr_help
+    layout = load_page_layout(pdf_path, page_number=page_number, force_ocr=force_ocr, ocr_dpi=ocr_dpi)
+    ocr = layout.source == "ocr"
+    tokens = layout.tokens
+    raster = ocr_help.Raster(pdf_path, page_number, layout.sheet.rotation_deg if layout.sheet is not None else 0)
+    info: List[str] = []
+    extra_cols = extra_rows = None
+    if ocr:
+        tokens, n = ocr_help.split_merged(tokens)
+        layout.tokens = tokens
+        if n:
+            info.append(f"Scanned drawing: {n} dimension(s) were read with the ± as '+' and no space "
+                        "(75.4+0.1); taken as ±.")
+        try:
+            extra_cols, extra_rows = ocr_help.margin_labels(raster)
+        except Exception as e:           # OCR program missing, image too small...
+            info.append(f"Zone labels in the border could not be read ({e}).")
+    grid = detect_grid(tokens, layout.page_width, layout.page_height, extra_cols, extra_rows, complete=ocr)
+    general = general_from_sheet(layout)
+    if ocr:
+        general = general_ocr(flat_text(layout), general)
+
+    document, table, rows = checklist_io.load_checklist_rows(
+        checklist_path, zone_col=zone_col, dim_col=dim_col, tol_col=tol_col)
+
+    reread_cache: dict = {}
+    reports: List[RowReport] = []
+    for i, row in enumerate(rows):
+        match = find_dimension(tokens, grid, row.zone, row.dimension)
+        zone_box = grid.cell_bounds(row.zone)
+        zb = (zone_box[0], zone_box[2], zone_box[1], zone_box[3]) if zone_box else None   # x0, y0, x1, y1
+        reread = False
+        if ocr and zb and match.where != "zone":
+            # the sheet-wide OCR missed it in its zone: read the zone again, sharper
+            if row.zone not in reread_cache:
+                try:
+                    reread_cache[row.zone] = ocr_help.reread_box(
+                        raster, (zb[0] - 24, zb[1] - 24, zb[2] + 24, zb[3] + 24))
+                except Exception:
+                    reread_cache[row.zone] = []
+            again = reread_cache[row.zone]
+            if again:
+                m2 = find_dimension(again, grid, row.zone, row.dimension, anywhere=False)
+                if m2.matched_token is not None:
+                    match, reread = m2, True
+                    match.confidence = "medium"
+                    match.notes.append("Read when the zone was read again at a higher resolution.")
+        tol, source, notes = resolve_tolerance(match, general)
+        if i == 0:
+            notes = list(grid.warnings) + notes
+        verdict = verdict_for(row.existing_tolerance, tol, source, notes)
+        t = match.matched_token
+        reports.append(RowReport(
+            zone=row.zone, dimension=row.dimension, existing_tolerance=row.existing_tolerance,
+            resolved_tolerance=tol, source=source, confidence=match.confidence, notes=notes, verdict=verdict,
+            row_index=row.row_index, where=match.where, found_zone=match.found_zone, matched_text=match.matched_text,
+            anchor=t.bbox if t is not None else None,
+            spot=_box([t] + list(match.figures)) if t is not None else None,
+            zone_box=zb, ocr=ocr, reread=reread))
+    return Examined(pdf_path=pdf_path, layout=layout, grid=grid, general=general, document=document, table=table,
+                    rows=rows, reports=reports, tol_col=tol_col, raster=raster, notes=info, reread=reread_cache)
+
+
+def write_back(ex: Examined, output_path: Optional[str], overwrite_existing: bool = False,
+               mark_filled: bool = False) -> List[RowReport]:
+    """Write the tolerances into the checklist and save it as output_path.
+    Empty cells are filled. A cell that already has a value is replaced only
+    if overwrite_existing is set or the row was marked action="correct"; the
+    old value is then kept in a Word comment on the cell. No row is added or
+    removed."""
+    for r in ex.reports:
+        tol = r.resolved_tolerance
+        if r.verdict == "MISMATCH" and tol and (overwrite_existing or r.action == "correct"):
+            shade = FILL_CORRECTED if mark_filled else None
+            checklist_io.write_tolerance(ex.table, r.row_index, ex.tol_col, tol, shade=shade)
+            if mark_filled:
+                checklist_io.comment_cell(ex.document, ex.table, r.row_index, ex.tol_col,
+                                          f"Was {r.existing_tolerance}; the drawing shows {tol}. "
+                                          + (r.judged or f"Source: {r.source}."))
+            r.shade = shade
+            r.verdict = "corrected" if r.action == "correct" else "MISMATCH (overwritten)"
+        elif r.verdict == "to fill":
+            if not tol:
+                r.verdict = "not set"
+                continue
+            shade = None
+            if mark_filled:
+                shade = r.shade or (FILL_CONFIRMED if (r.source in ("explicit", "general_table")
+                                                       and r.confidence == "high") else FILL_TO_CONFIRM)
+            checklist_io.write_tolerance(ex.table, r.row_index, ex.tol_col, tol, shade=shade)
+            r.shade = shade
+            r.verdict = "filled"
+    if output_path:
+        checklist_io.save(ex.document, output_path)
+    if ex.raster is not None:
+        ex.raster.drop()
+    return ex.reports
 
 
 def process(pdf_path: str, checklist_path: str, output_path: Optional[str], page_number: int = 0,
             zone_col: int = 1, dim_col: int = 2, tol_col: int = 3, overwrite_existing: bool = False,
             force_ocr: bool = False, ocr_dpi: int = 300,
             mark_filled: bool = False) -> List[RowReport]:
-    """mark_filled: shade every inserted cell in the saved copy - yellow when
+    """mark_filled: shade every changed cell in the saved copy - yellow when
     read from the drawing (explicit or general table) at high confidence,
-    orange when assumed or found only near its zone (an engineer must confirm)."""
-    layout = load_page_layout(pdf_path, page_number=page_number, force_ocr=force_ocr, ocr_dpi=ocr_dpi)
-    grid = detect_grid(layout.tokens, layout.page_width, layout.page_height)
-    general = general_from_sheet(layout)
-
-    document, table, rows = checklist_io.load_checklist_rows(
-        checklist_path, zone_col=zone_col, dim_col=dim_col, tol_col=tol_col)
-
-    reports: List[RowReport] = []
-    for i, row in enumerate(rows):
-        match = find_dimension(layout.tokens, grid, row.zone, row.dimension)
-        tol, source, notes = resolve_tolerance(match, general)
-        if i == 0:
-            notes = list(grid.warnings) + notes
-
-        existing = row.existing_tolerance
-        if existing:
-            same = same_tolerance(existing, tol) if tol else None
-            if tol is None:
-                verdict = "kept"
-                notes.append("Checklist already has a value; the drawing value could not be read to verify it.")
-            elif same:
-                verdict = "match"
-            elif same is None:
-                verdict = "kept"
-                notes.append(f"Checklist value '{existing}' isn't in a form that can be compared.")
-            else:
-                verdict = "MISMATCH"
-                notes.insert(0, f"Checklist says {existing}, drawing says {tol} ({source}).")
-            if overwrite_existing and tol and verdict == "MISMATCH":
-                checklist_io.write_tolerance(table, row.row_index, tol_col, tol)
-                verdict = "MISMATCH (overwritten)"
-        else:
-            if tol:
-                shade = None
-                if mark_filled:
-                    shade = FILL_CONFIRMED if (source in ("explicit", "general_table")
-                                               and match.confidence == "high") else FILL_TO_CONFIRM
-                checklist_io.write_tolerance(table, row.row_index, tol_col, tol, shade=shade)
-                verdict = "filled"
-            else:
-                verdict = "not set"
-
-        reports.append(RowReport(zone=row.zone, dimension=row.dimension, existing_tolerance=existing,
-                                 resolved_tolerance=tol, source=source, confidence=match.confidence,
-                                 notes=notes, verdict=verdict))
-
-    if output_path:
-        checklist_io.save(document, output_path)
+    orange when assumed or found only near its zone (an engineer must confirm),
+    blue when a wrong value was replaced."""
+    ex = examine(pdf_path, checklist_path, page_number=page_number, zone_col=zone_col, dim_col=dim_col,
+                 tol_col=tol_col, force_ocr=force_ocr, ocr_dpi=ocr_dpi)
+    reports = write_back(ex, output_path, overwrite_existing=overwrite_existing, mark_filled=mark_filled)
+    if reports and ex.notes:
+        reports[0].notes = ex.notes + reports[0].notes
     return reports
 
 
