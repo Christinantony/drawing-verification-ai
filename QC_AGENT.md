@@ -176,6 +176,51 @@ know), the severity of each check, required title-block fields, and which
 fields each drawing type is exempt from (for example, a schematic needs no
 material).
 
+## Checking a BOM document against the CAD model
+
+```
+python -m qc bom "C:\docs\XY-100 BOM.docx" "C:\cad\XY-100-01 REV. 00_BOM.xlsx" --out "C:\qc-out"
+python -m qc bom "C:\docs\XY-100 BOM.docx" "C:\cad\XY-100-01 REV. 00_BOM.xlsx" --no-model   # exact facts only, seconds
+```
+
+The first file is the Word BOM (its materials, outsourcing and coatings
+tables). The second is the workbook the SolidWorks `GenerateBOM` macro
+writes; its `Parts Only` and `Indented` sheets are read.
+
+The same split as the drawing review:
+
+- **The code pairs the rows and finds the facts.** A document row and a CAD
+  part are paired by drawing reference, or by a part number written on both
+  sides. Exact facts: a quantity that differs (G1), a CAD part with no row in
+  the document (G2), a coating on one side only (G5), a `Ref material #` that
+  points at the wrong row (G6), a Drawing No property that disagrees with the
+  file name (G9), two property names one letter apart (G10).
+- **The model judges the wording**, under `qc/bom_policy.md`: is the
+  material, coating or name of a pair the same thing or not (G4, G5, G7);
+  which document rows with no CAD part are just consumables (G3); which CAD
+  property values are placeholders (G8). When several rows share one drawing
+  (the screws and adhesives of an assembly), the model says which row is
+  which CAD item. It then writes the summary.
+
+Guardrails, in code: a difference must quote words that are really in the
+row it was shown, or it is dropped; a question the model does not answer is
+asked again in halves, and what stays unanswered is listed under "Check by
+hand". Rows the model leaves out (consumables) are listed with its reason.
+
+Output, in `bom-<date>-<time>` under `--out`: `bom_report.html` (must fix,
+please look, check by hand, every paired item, what was left out),
+`bom_findings.csv` with an empty verdict column, and `bom_findings.json`.
+
+About 18 short model calls for a 30-row BOM: a few minutes of reading and
+up to about 15 minutes of writing at 8 tokens per second. Measure it on
+your PC. Edit `qc/bom_policy.md` in plain English to change what is
+reported, or pass your own with `--policy`. Column names of your BOM tables
+and the CAD properties that hold material, finish, title and drawing number
+are under `"bom"` in the settings file.
+
+Not yet tested with the model on a real BOM (stand-in model only), and the
+verdicts in `bom_findings.csv` are not yet fed back as lessons.
+
 ## Results on a real 17-sheet test set (rules only, no model)
 
 The test set is confidential and is not in this repository. On it the agent

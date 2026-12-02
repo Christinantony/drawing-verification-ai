@@ -1,6 +1,7 @@
 """Drawing QC agent.
 
     python -m qc review  FOLDER [--out DIR] [--model gemma4:26b] [--no-model] [--config FILE]
+    python -m qc bom     BOM.docx EXPORT.xlsx [--out DIR] [--model gemma4:26b] [--no-model] [--config FILE]
     python -m qc doctor  [--model gemma4:26b]
     python -m qc learn   [--verdicts DIR]     house rules from your false verdicts (you approve each)
     python -m qc score   [--verdicts DIR]     how many reported items were real, run by run
@@ -383,6 +384,81 @@ def doctor(args) -> int:
     return 0 if ok else 3
 
 
+def bom_cmd(args) -> int:
+    """The Word BOM against the BOM exported from CAD (see qc/bom.py)."""
+    from . import bom, bom_judge, bom_report
+    from .model import Client, NoModel
+
+    cfg = qc_config.load(args.config)
+    doc_path, xls_path = Path(args.document), Path(args.export)
+    for p in (doc_path, xls_path):
+        if not p.is_file():
+            log(f"Not a file: {p}")
+            return 3
+    if doc_path.suffix.lower() != ".docx" or xls_path.suffix.lower() not in (".xlsx", ".xlsm"):
+        log("Give the Word BOM (.docx) first, then the Excel export (.xlsx).")
+        return 3
+    m = cfg["model"]
+    if args.no_model:
+        client = NoModel()
+    else:
+        client = Client(args.model or m["name"], args.host or m["host"], m["context"], m["seconds_per_call"])
+        try:
+            names = client.installed()
+        except Exception as e:
+            log(f"Cannot reach Ollama at {client.host} ({e}). Start Ollama, or use --no-model.")
+            return 3
+        if client.name not in names and client.name + ":latest" not in names:
+            log(f"Model '{client.name}' is not installed. Installed: {', '.join(names) or 'none'}.\n"
+                f"Run: ollama pull {client.name}   (or pass --model NAME)")
+            return 3
+        log(f"Model: {client.name}")
+    started = _dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+    t0 = time.monotonic()
+    out_dir = Path(args.out) / ("bom-" + _dt.datetime.now().strftime("%Y%m%d-%H%M%S"))
+
+    log("1/4 Read the two BOMs")
+    try:
+        doc = bom.read_word_bom(doc_path, cfg)
+        cad = bom.read_export(xls_path, cfg)
+    except Exception as e:
+        log(f"    could not read: {e}")
+        return 3
+    if not doc["materials"]:
+        log("    no materials table found in the document (a table needs a description and a drawing-reference "
+            "column; see \"bom\": {\"columns\"} in the settings)")
+        return 3
+    log(f"    document: {len(doc['materials'])} material row(s), {len(doc['outsourcing'])} outsourcing, "
+        f"{len(doc['coatings'])} coating; CAD: {len(cad['parts'])} part(s) and fastener(s)")
+
+    log("2/4 Pair the rows, find the facts")
+    result = bom.compare(doc, cad, cfg)
+    result["findings"] += bom.property_name_facts(cad, cfg)
+    log(f"    {len(result['pairs'])} paired by drawing reference or part number, "
+        f"{len(result['groups'])} drawing(s) with several rows left for the model")
+
+    log("3/4 Model judgement under the BOM policy" + (" - skipped (no model)" if args.no_model else ""))
+    summary = bom_judge.judge(result, cad, client, cfg, log,
+                              policy=bom_judge.load_policy(args.policy or cfg["bom"].get("policy_file")))
+
+    log("4/4 Report")
+    sp = client.speed()
+    run = {"document": doc_path.name, "export": xls_path.name, "started": started, "model": client.name,
+           "version": __version__, "seconds": round(time.monotonic() - t0), "no_model": bool(args.no_model),
+           "material_props": cfg["bom"]["cad"]["material"],
+           "speed": (f"{sp['calls']} model calls, {sp.get('output_tok_s')} tok/s out, {sp.get('prompt_tok_s')} tok/s in"
+                     if sp.get("calls") else "")}
+    path = bom_report.write(out_dir, run, result, summary)
+    f = result["findings"]
+    must = sum(x.group == "must" for x in f)
+    log(f"\n{must} must fix, {sum(x.group == 'look' for x in f)} please look, "
+        f"{sum(x.group == 'check' for x in f)} check by hand  ({run['seconds']} s)")
+    if sp.get("too_long"):
+        log(f"    note: {sp['too_long']} model call(s) did not fit the context window ({m['context']} tokens).")
+    log(f"Report: {path}")
+    return 1 if must else 0
+
+
 def learn_cmd(args) -> int:
     from .decide import load_policy
     from .lessons import learn
@@ -429,6 +505,15 @@ def main(argv=None) -> int:
     r.add_argument("--examples", nargs="*", help="findings.csv files with your verdicts, used as examples")
     r.add_argument("--verdicts", help="your verdicts folder (marked findings.csv files + house_rules.md)")
     r.add_argument("--skip", help="model steps to skip, comma separated: layout,tb_check,judge,doubt,decide,open_review,second_look,summary")
+    b = sub.add_parser("bom", help="check a Word BOM against the BOM exported from CAD")
+    b.add_argument("document", help="the BOM document (.docx)")
+    b.add_argument("export", help="the Excel BOM exported from CAD (.xlsx)")
+    b.add_argument("--out", default="qc-output")
+    b.add_argument("--model", help="Ollama model name (default from config: gemma4:26b)")
+    b.add_argument("--host")
+    b.add_argument("--no-model", action="store_true", help="pairing and exact facts only, no model")
+    b.add_argument("--config", help="JSON file with your settings")
+    b.add_argument("--policy", help="your BOM policy document (default qc/bom_policy.md)")
     d = sub.add_parser("doctor", help="check the setup: packages, Tesseract, Ollama, the model")
     d.add_argument("--model")
     d.add_argument("--host")
@@ -452,6 +537,8 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
     if a.command == "layout-test":
         return layout_test_cmd(a)
+    if a.command == "bom":
+        return bom_cmd(a)
     if a.command == "learn":
         return learn_cmd(a)
     if a.command == "score":

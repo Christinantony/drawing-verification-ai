@@ -54,6 +54,31 @@ DEFAULTS = {
                    "SWG", "GSM", "ENAMELLED", "RIVETING", "ARALDITE", "LOCTITE", "ANABOND", "VSWR",
                    "MHZ", "BNC", "FR4", "PTFE", "NTS", "VHF", "PCB", "CSK", "THK", "DXF", "STEP", "RAR",
                    "ASTM", "AMS", "MIL", "DTL", "IPC", "IS"],
+    # BOM document check (python -m qc bom): the Word BOM against the CAD export.
+    "bom": {
+        "export_sheet": "Parts Only",      # sheets of the workbook written by the GenerateBOM macro
+        "tree_sheet": "Indented",
+        "policy_file": None,               # None = qc/bom_policy.md
+        "pairs_per_question": 4,
+        # Words in a header of the Word BOM tables -> what the column holds.
+        "columns": {
+            "description": ["material description", "description", "component", "part name"],
+            "type": ["type/part", "type / part", "type", "part no", "part number"],
+            "manufacturer": ["manufacturer", "supplier", "vendor", "make"],
+            "standard": ["standard", "grade", "specification"],
+            "qty": ["qty", "quantity"],
+            "drawing": ["drawing reference", "drawing ref", "drawing no", "drawing"],
+            "temp": ["temp", "characteristic"],
+            "process": ["process"],
+            "coating": ["coating", "finish", "plating"],
+        },
+        # CAD custom properties that hold each value (first one that is filled).
+        "cad": {"material": ["Material"], "finish": ["Finish", "Coating"],
+                "title": ["Title", "Tile", "Description"],
+                "drawing": ["Drawing No", "Drawing Number", "DrawingNo"]},
+        # Facts found by the code; what the model reports it grades itself.
+        "severity": {"G1": "must", "G2": "must", "G5_missing": "look", "G6": "must", "G9": "look", "G10": "look"},
+    },
     # Drawing-number prefixes of other document series (jigs, moulds,
     # templates). Detected automatically; listed here only for the report text.
     "tool_series_words": ["JIG", "ML", "TP", "FIX", "TOOL"],
